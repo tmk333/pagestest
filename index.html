@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gravity Sandbox</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #000;
+      overflow: hidden;
+      font-family: 'Segoe UI', sans-serif;
+      color: #fff;
+      user-select: none;
+    }
+    canvas { display: block; }
+
+    #ui {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      z-index: 10;
+    }
+    #ui h1 {
+      font-size: 1.1rem;
+      font-weight: 600;
+      letter-spacing: 0.05em;
+      color: #a0c4ff;
+      text-shadow: 0 0 12px #4488ff88;
+    }
+    .hint {
+      font-size: 0.75rem;
+      color: #888;
+      line-height: 1.6;
+    }
+    .hint span { color: #aaa; }
+
+    #controls {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 4px;
+    }
+    button {
+      padding: 5px 12px;
+      border: 1px solid #444;
+      background: rgba(255,255,255,0.05);
+      color: #ccc;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 0.72rem;
+      transition: all 0.15s;
+    }
+    button:hover { background: rgba(255,255,255,0.15); color: #fff; border-color: #666; }
+    button.active { background: rgba(100,160,255,0.25); border-color: #4488ff; color: #a0c4ff; }
+
+    #stats {
+      position: fixed;
+      top: 16px;
+      right: 16px;
+      font-size: 0.7rem;
+      color: #555;
+      text-align: right;
+      line-height: 1.8;
+      z-index: 10;
+    }
+    #stats span { color: #888; }
+
+    #tooltip {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      font-size: 0.75rem;
+      color: #666;
+      pointer-events: none;
+      transition: opacity 0.5s;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+
+  <div id="ui">
+    <h1>✦ Gravity Sandbox</h1>
+    <div class="hint">
+      <span>クリック</span> — 天体を配置<br>
+      <span>ドラッグ</span> — 速度を与えて投げる<br>
+      <span>右クリック</span> — 重力井戸を置く<br>
+      <span>スクロール</span> — 天体の質量を変更
+    </div>
+    <div id="controls">
+      <button id="btnMode" class="active">通常モード</button>
+      <button id="btnTrails">軌跡: ON</button>
+      <button id="btnClear">全消去</button>
+      <button id="btnPreset">サンプル配置</button>
+    </div>
+  </div>
+
+  <div id="stats">
+    天体数: <span id="sCount">0</span><br>
+    時間: <span id="sTime">0</span>s
+  </div>
+
+  <div id="tooltip">クリックして天体を配置しよう</div>
+
+  <script>
+  (() => {
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    let W, H;
+
+    function resize() {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // ---- State ----
+    const G = 800;
+    const bodies = [];
+    let trails = true;
+    let massScale = 20; // base radius / mass indicator
+    let selectedMass = 20;
+    let time = 0;
+    let tooltipShown = false;
+    let bgCanvas, bgCtx;
+
+    // Pre-render star background
+    function makeStarBg() {
+      bgCanvas = document.createElement('canvas');
+      bgCanvas.width = W; bgCanvas.height = H;
+      bgCtx = bgCanvas.getContext('2d');
+      bgCtx.fillStyle = '#000';
+      bgCtx.fillRect(0, 0, W, H);
+      for (let i = 0; i < 300; i++) {
+        const x = Math.random() * W;
+        const y = Math.random() * H;
+        const r = Math.random() * 1.2;
+        const a = 0.2 + Math.random() * 0.6;
+        bgCtx.beginPath();
+        bgCtx.arc(x, y, r, 0, Math.PI * 2);
+        bgCtx.fillStyle = `rgba(255,255,255,${a})`;
+        bgCtx.fill();
+      }
+    }
+    makeStarBg();
+    window.addEventListener('resize', () => { makeStarBg(); });
+
+    // ---- Body class ----
+    function hsl(h, s, l) { return `hsl(${h},${s}%,${l}%)`; }
+
+    class Body {
+      constructor(x, y, vx, vy, mass, fixed = false) {
+        this.x = x; this.y = y;
+        this.vx = vx; this.vy = vy;
+        this.mass = mass;
+        this.fixed = fixed;
+        this.hue = Math.random() * 360;
+        this.trail = [];
+        this.alive = true;
+        this.r = Math.max(4, Math.sqrt(mass) * 1.8);
+        this.glow = fixed ? 1.5 : 1;
+      }
+
+      get color() { return hsl(this.hue, 80, 65); }
+      get glowColor() { return hsl(this.hue, 90, 80); }
+
+      step(dt) {
+        if (this.fixed) return;
+        this.x += this.vx * dt;
+        this.y += this.vy * dt;
+
+        // Save trail
+        if (trails) {
+          this.trail.push({ x: this.x, y: this.y });
+          if (this.trail.length > 120) this.trail.shift();
+        } else {
+          this.trail = [];
+        }
+      }
+
+      applyForce(fx, fy) {
+        if (this.fixed) return;
+        this.vx += fx / this.mass;
+        this.vy += fy / this.mass;
+      }
+
+      draw() {
+        // Trail
+        if (this.trail.length > 1) {
+          for (let i = 1; i < this.trail.length; i++) {
+            const t = i / this.trail.length;
+            ctx.beginPath();
+            ctx.moveTo(this.trail[i-1].x, this.trail[i-1].y);
+            ctx.lineTo(this.trail[i].x, this.trail[i].y);
+            ctx.strokeStyle = hsl(this.hue, 70, 60);
+            ctx.globalAlpha = t * 0.35;
+            ctx.lineWidth = t * this.r * 0.4 + 0.3;
+            ctx.stroke();
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        // Glow
+        const grd = ctx.createRadialGradient(this.x, this.y, 0, this.x, this.y, this.r * 3 * this.glow);
+        grd.addColorStop(0, hsl(this.hue, 90, 90));
+        grd.addColorStop(0.35, hsl(this.hue, 80, 65));
+        grd.addColorStop(1, 'transparent');
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.r * 3 * this.glow, 0, Math.PI * 2);
+        ctx.fillStyle = grd;
+        ctx.globalAlpha = 0.4;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+
+        // Core
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+        ctx.fillStyle = this.fixed ? '#fff' : this.color;
+        ctx.fill();
+        if (this.fixed) {
+          ctx.strokeStyle = hsl(this.hue, 80, 80);
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+      }
+    }
+
+    // ---- Physics ----
+    function physicsStep(dt) {
+      const n = bodies.length;
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const a = bodies[i], b = bodies[j];
+          const dx = b.x - a.x, dy = b.y - a.y;
+          const dist2 = dx * dx + dy * dy;
+          const minDist = a.r + b.r;
+
+          // Merge if colliding
+          if (Math.sqrt(dist2) < minDist * 0.85) {
+            if (!a.fixed && !b.fixed) {
+              const totalMass = a.mass + b.mass;
+              const nx = (a.x * a.mass + b.x * b.mass) / totalMass;
+              const ny = (a.y * a.mass + b.y * b.mass) / totalMass;
+              const nvx = (a.vx * a.mass + b.vx * b.mass) / totalMass;
+              const nvy = (a.vy * a.mass + b.vy * b.mass) / totalMass;
+              a.x = nx; a.y = ny;
+              a.vx = nvx; a.vy = nvy;
+              a.mass = totalMass;
+              a.r = Math.max(4, Math.sqrt(totalMass) * 1.8);
+              a.trail = [];
+              b.alive = false;
+            }
+            continue;
+          }
+
+          const dist = Math.sqrt(dist2);
+          const soft = Math.max(dist, 30);
+          const force = G * a.mass * b.mass / (soft * soft);
+          const fx = force * dx / dist;
+          const fy = force * dy / dist;
+          a.applyForce(fx, fy);
+          b.applyForce(-fx, -fy);
+        }
+      }
+
+      for (const b of bodies) b.step(dt);
+
+      // Remove dead
+      for (let i = bodies.length - 1; i >= 0; i--) {
+        if (!bodies[i].alive) bodies.splice(i, 1);
+      }
+    }
+
+    // ---- Input ----
+    let dragStart = null;
+    let dragPos = null;
+    let rightDrag = null;
+
+    canvas.addEventListener('mousedown', e => {
+      if (e.button === 2) {
+        rightDrag = { x: e.clientX, y: e.clientY };
+        return;
+      }
+      dragStart = { x: e.clientX, y: e.clientY, t: Date.now() };
+      dragPos = { x: e.clientX, y: e.clientY };
+      hideTip();
+    });
+
+    canvas.addEventListener('mousemove', e => {
+      if (dragPos) dragPos = { x: e.clientX, y: e.clientY };
+      if (rightDrag) rightDrag = { x: e.clientX, y: e.clientY };
+    });
+
+    canvas.addEventListener('mouseup', e => {
+      if (e.button === 2 && rightDrag) {
+        bodies.push(new Body(rightDrag.x, rightDrag.y, 0, 0, selectedMass * 6, true));
+        rightDrag = null;
+        return;
+      }
+      if (!dragStart) return;
+      const dx = dragPos.x - dragStart.x;
+      const dy = dragPos.y - dragStart.y;
+      const vx = dx * 1.5;
+      const vy = dy * 1.5;
+      bodies.push(new Body(dragStart.x, dragStart.y, vx, vy, selectedMass));
+      dragStart = null;
+      dragPos = null;
+    });
+
+    canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+    canvas.addEventListener('wheel', e => {
+      selectedMass = Math.max(5, Math.min(300, selectedMass - e.deltaY * 0.1));
+    }, { passive: true });
+
+    // Touch support
+    let touch0 = null;
+    canvas.addEventListener('touchstart', e => {
+      e.preventDefault();
+      const t = e.touches[0];
+      touch0 = { x: t.clientX, y: t.clientY };
+      hideTip();
+    }, { passive: false });
+    canvas.addEventListener('touchend', e => {
+      e.preventDefault();
+      if (!touch0) return;
+      const t = e.changedTouches[0];
+      const dx = t.clientX - touch0.x;
+      const dy = t.clientY - touch0.y;
+      bodies.push(new Body(touch0.x, touch0.y, dx * 1.5, dy * 1.5, selectedMass));
+      touch0 = null;
+    }, { passive: false });
+
+    function hideTip() {
+      if (!tooltipShown) {
+        document.getElementById('tooltip').style.opacity = '0';
+        tooltipShown = true;
+      }
+    }
+
+    // ---- UI buttons ----
+    document.getElementById('btnTrails').addEventListener('click', function() {
+      trails = !trails;
+      this.textContent = `軌跡: ${trails ? 'ON' : 'OFF'}`;
+      if (!trails) bodies.forEach(b => b.trail = []);
+    });
+
+    document.getElementById('btnClear').addEventListener('click', () => {
+      bodies.length = 0;
+    });
+
+    document.getElementById('btnPreset').addEventListener('click', () => {
+      bodies.length = 0;
+      spawnPreset();
+    });
+
+    function spawnPreset() {
+      const cx = W / 2, cy = H / 2;
+      // Central sun
+      bodies.push(new Body(cx, cy, 0, 0, 800, true));
+      bodies[bodies.length - 1].hue = 45;
+
+      // Orbiting planets
+      const planets = [
+        { dist: 120, mass: 15, hue: 200, speed: 1 },
+        { dist: 190, mass: 25, hue: 120, speed: 0.78 },
+        { dist: 270, mass: 12, hue: 30,  speed: 0.62 },
+        { dist: 360, mass: 40, hue: 280, speed: 0.52 },
+      ];
+      for (const p of planets) {
+        const angle = Math.random() * Math.PI * 2;
+        const x = cx + Math.cos(angle) * p.dist;
+        const y = cy + Math.sin(angle) * p.dist;
+        const v = Math.sqrt(G * 800 / p.dist);
+        const vx = -Math.sin(angle) * v;
+        const vy =  Math.cos(angle) * v;
+        const b = new Body(x, y, vx, vy, p.mass);
+        b.hue = p.hue;
+        bodies.push(b);
+
+        // Moon for larger planets
+        if (p.mass >= 25) {
+          const moonDist = p.dist * 0.18 + 20;
+          const a2 = angle + Math.PI / 2;
+          const mx = x + Math.cos(a2) * moonDist;
+          const my = y + Math.sin(a2) * moonDist;
+          const mv = Math.sqrt(G * p.mass / moonDist);
+          const mvx = vx - Math.sin(a2) * mv;
+          const mvy = vy + Math.cos(a2) * mv;
+          const m = new Body(mx, my, mvx, mvy, 5);
+          m.hue = p.hue + 40;
+          bodies.push(m);
+        }
+      }
+    }
+
+    spawnPreset();
+
+    // ---- Render loop ----
+    let last = null;
+    let elapsed = 0;
+
+    function frame(ts) {
+      if (!last) last = ts;
+      let dt = Math.min((ts - last) / 1000, 0.05);
+      last = ts;
+      elapsed += dt;
+
+      // Sub-steps for stability
+      const steps = 4;
+      const sdt = dt / steps;
+      for (let i = 0; i < steps; i++) physicsStep(sdt);
+
+      // Draw background
+      ctx.drawImage(bgCanvas, 0, 0);
+
+      // Draw bodies
+      for (const b of bodies) b.draw();
+
+      // Draw drag arrow
+      if (dragStart && dragPos) {
+        const dx = dragPos.x - dragStart.x;
+        const dy = dragPos.y - dragStart.y;
+        const len = Math.sqrt(dx * dx + dy * dy);
+
+        // Preview body
+        const previewR = Math.max(4, Math.sqrt(selectedMass) * 1.8);
+        ctx.beginPath();
+        ctx.arc(dragStart.x, dragStart.y, previewR, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        if (len > 5) {
+          ctx.beginPath();
+          ctx.moveTo(dragStart.x, dragStart.y);
+          ctx.lineTo(dragPos.x, dragPos.y);
+          ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 4]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          // Arrowhead
+          const ang = Math.atan2(dy, dx);
+          const aLen = Math.min(len * 0.4, 20);
+          ctx.beginPath();
+          ctx.moveTo(dragPos.x, dragPos.y);
+          ctx.lineTo(dragPos.x - Math.cos(ang - 0.4) * aLen, dragPos.y - Math.sin(ang - 0.4) * aLen);
+          ctx.lineTo(dragPos.x - Math.cos(ang + 0.4) * aLen, dragPos.y - Math.sin(ang + 0.4) * aLen);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(255,255,255,0.5)';
+          ctx.fill();
+        }
+      }
+
+      // Mass indicator
+      const mR = Math.max(4, Math.sqrt(selectedMass) * 1.8);
+      ctx.beginPath();
+      ctx.arc(W - 60, H - 60, mR, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255,255,255,0.15)';
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+      ctx.lineWidth = 1;
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255,255,255,0.5)';
+      ctx.font = '11px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('質量: ' + Math.round(selectedMass), W - 60, H - 30);
+
+      // Stats
+      document.getElementById('sCount').textContent = bodies.length;
+      document.getElementById('sTime').textContent = Math.floor(elapsed);
+
+      requestAnimationFrame(frame);
+    }
+
+    requestAnimationFrame(frame);
+  })();
+  </script>
+</body>
+</html>
