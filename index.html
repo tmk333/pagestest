@@ -45,6 +45,37 @@
       flex-wrap: wrap;
       margin-top: 4px;
     }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 0.72rem;
+      color: #aaa;
+    }
+    .slider-row input[type=range] {
+      -webkit-appearance: none;
+      width: 110px;
+      height: 4px;
+      border-radius: 2px;
+      background: #333;
+      outline: none;
+      cursor: pointer;
+    }
+    .slider-row input[type=range]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 14px; height: 14px;
+      border-radius: 50%;
+      background: #4488ff;
+      cursor: pointer;
+    }
+    .slider-row input[type=range]::-moz-range-thumb {
+      width: 14px; height: 14px;
+      border-radius: 50%;
+      background: #4488ff;
+      border: none;
+      cursor: pointer;
+    }
+    .slider-label { min-width: 3.2em; color: #a0c4ff; }
     button {
       padding: 5px 12px;
       border: 1px solid #444;
@@ -98,6 +129,11 @@
       <button id="btnTrails">軌跡: ON</button>
       <button id="btnClear">全消去</button>
       <button id="btnPreset">サンプル配置</button>
+    </div>
+    <div class="slider-row">
+      速度強度:
+      <input type="range" id="velSlider" min="0.2" max="8" step="0.1" value="1.5" />
+      <span class="slider-label" id="velLabel">×1.5</span>
     </div>
   </div>
 
@@ -279,6 +315,14 @@
     }
 
     // ---- Input ----
+    let velScale = 1.5;
+    const velSlider = document.getElementById('velSlider');
+    const velLabel  = document.getElementById('velLabel');
+    velSlider.addEventListener('input', () => {
+      velScale = parseFloat(velSlider.value);
+      velLabel.textContent = '×' + velScale.toFixed(1);
+    });
+
     let dragStart = null;
     let dragPos = null;
     let rightDrag = null;
@@ -307,8 +351,8 @@
       if (!dragStart) return;
       const dx = dragPos.x - dragStart.x;
       const dy = dragPos.y - dragStart.y;
-      const vx = dx * 1.5;
-      const vy = dy * 1.5;
+      const vx = dx * velScale;
+      const vy = dy * velScale;
       bodies.push(new Body(dragStart.x, dragStart.y, vx, vy, selectedMass));
       dragStart = null;
       dragPos = null;
@@ -396,7 +440,7 @@
       const t = e.changedTouches[0];
       const dx = t.clientX - dragStart.x;
       const dy = t.clientY - dragStart.y;
-      bodies.push(new Body(dragStart.x, dragStart.y, dx * 1.5, dy * 1.5, selectedMass));
+      bodies.push(new Body(dragStart.x, dragStart.y, dx * velScale, dy * velScale, selectedMass));
       dragStart = null; dragPos = null;
     }, { passive: false });
 
