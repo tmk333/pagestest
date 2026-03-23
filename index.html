@@ -88,10 +88,10 @@
   <div id="ui">
     <h1>✦ Gravity Sandbox</h1>
     <div class="hint">
-      <span>クリック</span> — 天体を配置<br>
-      <span>ドラッグ</span> — 速度を与えて投げる<br>
-      <span>右クリック</span> — 重力井戸を置く<br>
-      <span>スクロール</span> — 天体の質量を変更
+      <span>クリック / タップ</span> — 天体を配置<br>
+      <span>ドラッグ / 1本指スワイプ</span> — 速度を与えて投げる<br>
+      <span>右クリック / 長押し</span> — 重力井戸を置く<br>
+      <span>スクロール / ピンチ</span> — 天体の質量を変更
     </div>
     <div id="controls">
       <button id="btnMode" class="active">通常モード</button>
@@ -321,21 +321,83 @@
     }, { passive: true });
 
     // Touch support
-    let touch0 = null;
+    // 1本指ドラッグ → 矢印プレビュー付きで天体を投げる（dragStart/dragPos を共有）
+    // 長押し（600ms・移動10px以内）→ 固定重力井戸（右クリック相当）
+    // 2本指ピンチ → 質量変更（スクロール相当）
+    let longPressTimer = null;
+    let longPressPos = null;
+    let pinchDist0 = null;
+    let pinchMass0 = null;
+
+    function pinchDist(e) {
+      const a = e.touches[0], b = e.touches[1];
+      const dx = a.clientX - b.clientX, dy = a.clientY - b.clientY;
+      return Math.sqrt(dx * dx + dy * dy);
+    }
+
     canvas.addEventListener('touchstart', e => {
       e.preventDefault();
+      if (e.touches.length === 2) {
+        // ピンチ開始: 1本指ドラッグはキャンセル
+        clearTimeout(longPressTimer);
+        dragStart = null; dragPos = null;
+        pinchDist0 = pinchDist(e);
+        pinchMass0 = selectedMass;
+        return;
+      }
+      if (e.touches.length > 1) return;
+
       const t = e.touches[0];
-      touch0 = { x: t.clientX, y: t.clientY };
+      dragStart = { x: t.clientX, y: t.clientY };
+      dragPos   = { x: t.clientX, y: t.clientY };
+      longPressPos = { x: t.clientX, y: t.clientY };
       hideTip();
+
+      // 長押しタイマー
+      longPressTimer = setTimeout(() => {
+        if (!dragStart) return;
+        // 固定重力井戸を置く（右クリック相当）
+        bodies.push(new Body(dragStart.x, dragStart.y, 0, 0, selectedMass * 6, true));
+        dragStart = null; dragPos = null;
+        longPressTimer = null;
+        // 振動フィードback（対応デバイスのみ）
+        if (navigator.vibrate) navigator.vibrate(40);
+      }, 600);
     }, { passive: false });
+
+    canvas.addEventListener('touchmove', e => {
+      e.preventDefault();
+      if (e.touches.length === 2 && pinchDist0 !== null) {
+        // ピンチで質量変更
+        const ratio = pinchDist(e) / pinchDist0;
+        selectedMass = Math.max(5, Math.min(300, pinchMass0 * ratio));
+        return;
+      }
+      if (e.touches.length !== 1 || !dragStart) return;
+
+      const t = e.touches[0];
+      dragPos = { x: t.clientX, y: t.clientY };
+
+      // 10px以上動いたら長押しキャンセル
+      const dx = t.clientX - longPressPos.x, dy = t.clientY - longPressPos.y;
+      if (dx * dx + dy * dy > 100) {
+        clearTimeout(longPressTimer);
+        longPressTimer = null;
+      }
+    }, { passive: false });
+
     canvas.addEventListener('touchend', e => {
       e.preventDefault();
-      if (!touch0) return;
+      clearTimeout(longPressTimer);
+      longPressTimer = null;
+      pinchDist0 = null; pinchMass0 = null;
+
+      if (!dragStart) return;
       const t = e.changedTouches[0];
-      const dx = t.clientX - touch0.x;
-      const dy = t.clientY - touch0.y;
-      bodies.push(new Body(touch0.x, touch0.y, dx * 1.5, dy * 1.5, selectedMass));
-      touch0 = null;
+      const dx = t.clientX - dragStart.x;
+      const dy = t.clientY - dragStart.y;
+      bodies.push(new Body(dragStart.x, dragStart.y, dx * 1.5, dy * 1.5, selectedMass));
+      dragStart = null; dragPos = null;
     }, { passive: false });
 
     function hideTip() {
